@@ -107,7 +107,7 @@ export async function flaggedMessages(address, top = 50, days = 30) {
   const q = new URLSearchParams({
     $filter: `receivedDateTime ge ${since} and flag/flagStatus eq 'flagged'`,
     $orderby: "receivedDateTime desc",
-    $select: "id,subject,from,receivedDateTime,bodyPreview,isRead,parentFolderId,webLink",
+    $select: "id,subject,from,receivedDateTime,bodyPreview,isRead,parentFolderId,webLink,conversationId",
     $top: String(top),
   });
   const j = await graph("GET", `/users/${encodeURIComponent(address)}/messages?${q}`);
@@ -121,8 +121,30 @@ export async function flaggedMessages(address, top = 50, days = 30) {
       isRead: !!m.isRead,
       folderId: m.parentFolderId,
       webLink: m.webLink || null,
+      conversationId: m.conversationId || null,
     }))
     .sort((a, b) => String(b.receivedAt).localeCompare(String(a.receivedAt)));
+}
+
+// Every unread message in a mailbox (any folder) with its flag and conversation - the proof gate
+// needs these one by one: Outlook's conversation view flags only a thread's NEWEST email, so the
+// older unread ones in a flagged thread carry no flag of their own (Harry, 3 Dec 2026).
+export async function unreadMessages(address, top = 200) {
+  const q = new URLSearchParams({
+    $filter: "isRead eq false",
+    $select: "id,subject,receivedDateTime,parentFolderId,conversationId,flag,inferenceClassification",
+    $top: String(top),
+  });
+  const j = await graph("GET", `/users/${encodeURIComponent(address)}/messages?${q}`);
+  return ((j && j.value) || []).map((m) => ({
+    id: m.id,
+    subject: m.subject || "",
+    receivedAt: m.receivedDateTime,
+    folderId: m.parentFolderId,
+    conversationId: m.conversationId || null,
+    flagged: !!(m.flag && m.flag.flagStatus === "flagged"),
+    other: m.inferenceClassification === "other",   // Outlook's "Other" tab, not Focused
+  }));
 }
 
 // Unread count of a mailbox's inbox (for the badges in the folder pane).

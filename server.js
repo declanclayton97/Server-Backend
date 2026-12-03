@@ -32,7 +32,7 @@ import {
 } from './quoteChase.js';
 import { registerHubAuthRoutes } from './hubAuthRoutes.js';
 import { registerSalesHubRoutes } from './salesHubRoutes.js';
-import { inboxUnreadDeep, flaggedMessages } from './graphMail.js';
+import { inboxUnreadDeep, flaggedMessages, unreadMessages } from './graphMail.js';
 import { registerReturnsRoutes } from './returnsRoutes.js';
 import { registerPickingSheet } from './pickingSheet.js';
 import { registerSaleAlerts, saleAlertsOptOut } from './saleAlerts.js';
@@ -14295,17 +14295,27 @@ app.get("/api/proof-gate/email", async (req, res) => {
     // Flagged ones don't count: a flag means "this needs a proof" and it's on the Proof Required
     // list instead (Dec, 21 Oct).
     const n = await inboxUnreadDeep(box);
-    let flaggedUnread = 0, flagged = [];
+    let flaggedUnread = 0, flagged = [], unread = null, counted = [];
     try {
       const fm = await flaggedMessages(box);
       flaggedUnread = fm.filter((m) => !m.isRead && n.folderIds.has(m.folderId)).length;
+      // Count message by message: an unread email is covered by a flag on itself OR on any email
+      // in its conversation - Outlook's conversation view flags only the newest one, so a flagged
+      // thread's older unread emails were still locking Harry out (3 Dec 2026).
+      try {
+        const flaggedConv = new Set(fm.map((m) => m.conversationId).filter(Boolean));
+        const um = (await unreadMessages(box)).filter((m) => n.folderIds.has(m.folderId));
+        const open = um.filter((m) => !m.flagged && !(m.conversationId && flaggedConv.has(m.conversationId)));
+        unread = open.length;
+        counted = open.map((m) => ({ subject: m.subject.slice(0, 80), receivedAt: m.receivedAt, other: m.other }));
+      } catch (e) { console.error("[proof-gate] unread list failed, using folder counts:", e.message); }
       // What the Proof Required list sees: each flag and the order number it found (null = none).
       flagged = fm.map((m) => {
         const hit = /\b(?:SO\s*-?\s*)?([45]\d{5})\b/i.exec(`${m.subject} ${m.preview}`);
         return { subject: m.subject.slice(0, 80), receivedAt: m.receivedAt, read: m.isRead, order: hit ? Number(hit[1]) : null };
       });
     } catch (e) { console.error("[proof-gate] flagged lookup failed:", e.message); flagged = { error: e.message }; }
-    res.json({ ok: true, unread: Math.max(0, n.unread - flaggedUnread), flaggedUnread, folders: n.folders, flagged });
+    res.json({ ok: true, unread: unread ?? Math.max(0, n.unread - flaggedUnread), flaggedUnread, folders: n.folders, counted, flagged });
   } catch (e) {
     console.error("[proof-gate] inbox count failed:", e.message);
     res.json({ ok: false, error: e.status === 403 || e.status === 404 ? "mailbox access not granted" : e.message });
