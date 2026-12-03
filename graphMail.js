@@ -94,6 +94,7 @@ export async function inboxUnreadDeep(address) {
   return {
     unread: folders.reduce((n, f) => n + f.unread, 0),
     folderIds: new Set(folders.map((f) => f.id)),
+    unreadFolderIds: folders.filter((f) => f.unread > 0).map((f) => f.id),
     folders: folders.filter((f) => f.unread > 0).map(({ name, unread }) => ({ name, unread })),
   };
 }
@@ -129,14 +130,20 @@ export async function flaggedMessages(address, top = 50, days = 30) {
 // Every unread message in a mailbox (any folder) with its flag and conversation - the proof gate
 // needs these one by one: Outlook's conversation view flags only a thread's NEWEST email, so the
 // older unread ones in a flagged thread carry no flag of their own (Harry, 3 Dec 2026).
-export async function unreadMessages(address, top = 200) {
+// Folder by folder: the mailbox-wide /messages?$filter=isRead eq false answers 503 "Cannot query
+// rows in a table" on Harry's mailbox (3 Dec 2026); the same filter on one folder is fine.
+export async function unreadMessages(address, folderIds, top = 100) {
   const q = new URLSearchParams({
     $filter: "isRead eq false",
     $select: "id,subject,receivedDateTime,parentFolderId,conversationId,flag,inferenceClassification",
     $top: String(top),
   });
-  const j = await graph("GET", `/users/${encodeURIComponent(address)}/messages?${q}`);
-  return ((j && j.value) || []).map((m) => ({
+  const all = [];
+  for (const id of folderIds) {
+    const j = await graph("GET", `/users/${encodeURIComponent(address)}/mailFolders/${encodeURIComponent(id)}/messages?${q}`);
+    all.push(...((j && j.value) || []));
+  }
+  return all.map((m) => ({
     id: m.id,
     subject: m.subject || "",
     receivedAt: m.receivedDateTime,

@@ -14304,7 +14304,7 @@ app.get("/api/proof-gate/email", async (req, res) => {
       // thread's older unread emails were still locking Harry out (3 Dec 2026).
       try {
         const flaggedConv = new Set(fm.map((m) => m.conversationId).filter(Boolean));
-        const um = (await unreadMessages(box)).filter((m) => n.folderIds.has(m.folderId));
+        const um = (await unreadMessages(box, n.unreadFolderIds)).filter((m) => n.folderIds.has(m.folderId));
         const open = um.filter((m) => !m.flagged && !(m.conversationId && flaggedConv.has(m.conversationId)));
         unread = open.length;
         counted = open.map((m) => ({ subject: m.subject.slice(0, 80), receivedAt: m.receivedAt, other: m.other }));
