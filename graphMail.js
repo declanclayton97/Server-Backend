@@ -135,7 +135,7 @@ export async function flaggedMessages(address, top = 50, days = 30) {
 export async function unreadMessages(address, folderIds, top = 100) {
   const q = new URLSearchParams({
     $filter: "isRead eq false",
-    $select: "id,subject,receivedDateTime,parentFolderId,conversationId,flag,inferenceClassification",
+    $select: "id,subject,receivedDateTime,parentFolderId,conversationId,flag,inferenceClassification,categories,toRecipients,ccRecipients",
     $top: String(top),
   });
   const all = [];
@@ -150,6 +150,13 @@ export async function unreadMessages(address, folderIds, top = 100) {
     folderId: m.parentFolderId,
     conversationId: m.conversationId || null,
     flagged: !!(m.flag && m.flag.flagStatus === "flagged"),
+    flagStatus: (m.flag && m.flag.flagStatus) || null,
+    categories: m.categories || [],
+    // Which address it came in on: a copy sent to sales@ AND Harry is two messages, and a flag on
+    // the sales@ copy doesn't touch his.
+    // Yes/no only - the gate endpoint is open, so no addresses go out on it.
+    alsoToSales: [...(m.toRecipients || []), ...(m.ccRecipients || [])]
+      .some((r) => String((r.emailAddress && r.emailAddress.address) || "").toLowerCase() === salesMailbox().toLowerCase()),
     other: m.inferenceClassification === "other",   // Outlook's "Other" tab, not Focused
   }));
 }

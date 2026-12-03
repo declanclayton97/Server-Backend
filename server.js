@@ -14307,7 +14307,7 @@ app.get("/api/proof-gate/email", async (req, res) => {
         const um = (await unreadMessages(box, n.unreadFolderIds)).filter((m) => n.folderIds.has(m.folderId));
         const open = um.filter((m) => !m.flagged && !(m.conversationId && flaggedConv.has(m.conversationId)));
         unread = open.length;
-        counted = open.map((m) => ({ subject: m.subject.slice(0, 80), receivedAt: m.receivedAt, other: m.other }));
+        counted = open.map((m) => ({ subject: m.subject.slice(0, 80), receivedAt: m.receivedAt, other: m.other, flagStatus: m.flagStatus, categories: m.categories, alsoToSales: m.alsoToSales }));
       } catch (e) { console.error("[proof-gate] unread list failed, using folder counts:", e.message); }
       // What the Proof Required list sees: each flag and the order number it found (null = none).
       flagged = fm.map((m) => {
