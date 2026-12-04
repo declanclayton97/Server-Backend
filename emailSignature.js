@@ -29,14 +29,36 @@ This email and any attachments to it may be confidential and are intended solely
 If you are not the intended recipient of this email, you must neither take any action based upon its contents, nor copy or show it to anyone.
 Please contact the sender if you believe you have received this email in error.`;
 
-const SIGNATURE_HTML = `<table cellpadding="0" cellspacing="0" border="0" style="margin-top:24px;font-family:'Lucida Grande',Arial,Helvetica,sans-serif;font-size:12px;color:#222;">
+// The block every email ends with. With a person it is the team's Outlook signature
+// (Dec's .htm export, 2023): logo, then bold name, job title, Tuffshop.co.uk, Email,
+// Office, then the address, icons and disclaimer. Without one it is the company-only
+// block the automated emails (proof chase, pipeline) have always used.
+// data-tuff-sig marks where it starts so the order note can drop it again.
+const esc = (v) => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const OFFICE_PHONE = "+441132887713";
+function personRows({ name, title, email } = {}) {
+  name = String(name || "").trim(); title = String(title || "").trim(); email = String(email || "").trim().toLowerCase();
+  if (!name) return "";
+  const lines = [`<b>${esc(name)}</b>`];
+  if (title) lines.push(esc(title));
+  lines.push(`<a href="https://tuffshop.co.uk/" style="color:#222;">Tuffshop.co.uk</a>`);
+  if (/^[^@\s<>"]+@[^@\s<>"]+$/.test(email)) lines.push(`Email: <a href="mailto:${esc(email)}" style="color:#222;">${esc(email)}</a>`);
+  lines.push(`Office: <a href="tel:${OFFICE_PHONE}" style="color:#222;">${OFFICE_PHONE}</a>`);
+  return `
+  <tr>
+    <td style="padding:6px 0;line-height:1.5;">${lines.join("<br>")}</td>
+  </tr>`;
+}
+
+function signatureHtml(person) {
+  return `<table data-tuff-sig="1" cellpadding="0" cellspacing="0" border="0" style="margin-top:24px;font-family:'Lucida Grande',Arial,Helvetica,sans-serif;font-size:12px;color:#222;">
   <tr>
     <td style="padding:6px 0;">
       <a href="https://tuffshop.co.uk" style="text-decoration:none;border:0;">
         <img src="${EMAIL_ASSETS_BASE}/image001.png" alt="Tuff Workwear" width="113" height="80" style="display:block;border:0;outline:none;">
       </a>
     </td>
-  </tr>
+  </tr>${personRows(person)}
   <tr>
     <td style="padding:6px 0;">
       <a href="https://maps.apple.com/?q=144-146+Aberford+Road,Leeds,LS26+8LG" style="color:#222;text-decoration:none;">144-146 Aberford Road, Leeds, LS26 8LG</a>
@@ -67,5 +89,20 @@ const SIGNATURE_HTML = `<table cellpadding="0" cellspacing="0" border="0" style=
   If you are not the intended recipient of this email, you must neither take any action based upon its contents, nor copy or show it to anyone.<br>
   Please contact the sender if you believe you have received this email in error.
 </p>`;
+}
 
-export { EMAIL_ASSETS_BASE, SIGNATURE_TEXT, SIGNATURE_HTML };
+const SIGNATURE_HTML = signatureHtml();
+
+// Cut the signature (either kind) out of an email body: from its marker to the end of
+// the disclaimer. Also matches a body whose editor dropped the marker attribute.
+function stripSignature(html) {
+  let s = String(html || "");
+  let at = s.search(/<table[^>]*data-tuff-sig/i);
+  if (at < 0) { const logo = s.search(/<table[^>]*>(?:(?!<\/table>)[\s\S])*?email-assets\/image001\.png/i); at = logo; }
+  if (at < 0) return s;
+  const tail = s.slice(at);
+  const m = /received this email in error\.?\s*<\/p>/i.exec(tail);
+  return m ? s.slice(0, at) + tail.slice(m.index + m[0].length) : s.slice(0, at);
+}
+
+export { EMAIL_ASSETS_BASE, SIGNATURE_TEXT, SIGNATURE_HTML, signatureHtml, stripSignature };

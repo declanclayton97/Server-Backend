@@ -16,7 +16,7 @@
 //      to the one already promised. That is far worse than repeating, and only
 //      a comparison of the dates themselves catches it.
 
-import { SIGNATURE_HTML } from "./emailSignature.js";
+import { SIGNATURE_HTML, stripSignature } from "./emailSignature.js";
 // The bank-holiday list the quote chase already maintains, so both agree on
 // what counts as a working day rather than keeping two calendars.
 import { isBankHoliday } from "./quoteChase.js";
@@ -1135,7 +1135,7 @@ export function prettyWindow(key) {
  * who actually answered them, and that person should not be signing a
  * colleague's name to their own words.
  */
-export function buildSalesReply({ intent, order, po, blockedLines = [], salesperson, signedBy, tone = "warm", today = new Date(), promised = null, returnsRef = null }) {
+export function buildSalesReply({ intent, order, po, blockedLines = [], salesperson, signedBy, tone = "warm", today = new Date(), promised = null, returnsRef = null, signature = SIGNATURE_HTML }) {
   const etaOpts = { today, promised, allowanceDays: isLogoOrder(order) ? LOGO_ALLOWANCE_DAYS : DELIVERY_ALLOWANCE_DAYS };
   let eta = null;
   // Same rule as the subject: quote the NUMBER to the customer, never the
@@ -1217,7 +1217,7 @@ export function buildSalesReply({ intent, order, po, blockedLines = [], salesper
   const html =
     `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#222;line-height:1.55;">` +
     lines.map((p) => `<p style="margin:0 0 14px;">${p}</p>`).join("") +
-    `</div>` + SIGNATURE_HTML;
+    `</div>` + (signature || SIGNATURE_HTML);
 
   // The SUBJECT quotes the order NUMBER, never order.reference. The reference
   // is an internal string — real ones look like
@@ -1266,9 +1266,7 @@ export function buildSalesNote({ intent, to, subject, sentBy, proposedDates = []
 // The sent HTML as plain text for the order note: paragraphs and line breaks kept,
 // the signature block dropped (it is the same on every email and pages long).
 export function emailToNoteText(html) {
-  let s = String(html || "");
-  const at = s.indexOf(SIGNATURE_HTML);
-  if (at >= 0) s = s.slice(0, at) + s.slice(at + SIGNATURE_HTML.length);
+  let s = stripSignature(html);
   return s
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<\/(p|div|li|h\d)>/gi, "\n")

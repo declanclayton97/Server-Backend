@@ -6,8 +6,8 @@
 // salesHub.js; this module only gathers facts and performs the send.
 
 import nodemailer from "nodemailer";
-import { graphConfigured, salesMailbox, listInbox, getMessage, composeAndSend, saveDraft, deleteDraft, listThread, mailboxContext, currentMailbox, inboxUnread, splitAddresses, FOLDERS, moveMessage, markRead, setRead, getAttachment } from "./graphMail.js";
-import { SIGNATURE_HTML } from "./emailSignature.js";
+import { graphConfigured, salesMailbox, listInbox, getMessage, composeAndSend, saveDraft, deleteDraft, listThread, mailboxContext, currentMailbox, inboxUnread, splitAddresses, FOLDERS, moveMessage, markRead, setRead, getAttachment, graphRequest } from "./graphMail.js";
+import { SIGNATURE_HTML, signatureHtml } from "./emailSignature.js";
 import {
   SALES_INTENTS,
   detectIntent,
@@ -74,6 +74,28 @@ export function registerSalesHubRoutes(app, deps) {
     const byFirst = staff.filter((s) => s.first === name.split(" ")[0]);
     return byFirst.length === 1 ? byFirst[0].email : null;
   }
+  // The signed-in person's own signature, as in their Outlook (Dec, 4 Dec): name and job
+  // title from Microsoft (Entra) where the app may read them, else the hub name and no
+  // title; their own address from myMailbox. Falls back to the company-only block.
+  const sigCache = new Map();
+  async function signatureFor(user) {
+    if (!user) return SIGNATURE_HTML;
+    const email = await myMailbox(user).catch(() => null);
+    const hit = sigCache.get(email || user.key);
+    if (hit && Date.now() - hit.at < 6 * 3600e3) return hit.html;
+    let name = String(user.name || "").trim(), title = "";
+    if (email && graphConfigured()) {
+      try {
+        const u = await graphRequest("GET", `/users/${encodeURIComponent(email)}?$select=displayName,jobTitle`);
+        if (u && u.displayName) name = String(u.displayName).trim();
+        if (u && u.jobTitle) title = String(u.jobTitle).trim();
+      } catch (e) { console.error("[sales-hub] signature profile:", e.status || "", e.message); }
+    }
+    const html = signatureHtml({ name, title, email });
+    sigCache.set(email || user.key, { at: Date.now(), html });
+    return html;
+  }
+
   app.use("/api/sales-hub", async (req, res, next) => {
     if (req.query.box !== "me") return next();
     try {
@@ -775,7 +797,7 @@ export function registerSalesHubRoutes(app, deps) {
   });
 
   // GET /api/sales-hub/signature — the signature a new email or forward starts with.
-  app.get("/api/sales-hub/signature", requireUser, (req, res) => res.json({ html: SIGNATURE_HTML }));
+  app.get("/api/sales-hub/signature", requireUser, async (req, res) => res.json({ html: await signatureFor(req.hubUser).catch(() => SIGNATURE_HTML) }));
 
   // GET /api/sales-hub/inbox/:id/attachments/:aid — one attachment's bytes.
   // Customer-supplied files are served defensively: only real raster image types keep
@@ -1072,6 +1094,7 @@ export function registerSalesHubRoutes(app, deps) {
         const draft = buildSalesReply({
           intent, order: { contactName: String((req.body && req.body.contactName) || "") },
           salesperson: {}, signedBy: (req.hubUser && req.hubUser.name) || "",
+          signature: await signatureFor(req.hubUser).catch(() => SIGNATURE_HTML),
         });
         return res.json({ draft, assessment: { level: "ok", reasons: [], laterNotes: [] }, po: null, promised: null, returnsRef: null });
       }
@@ -1100,6 +1123,7 @@ export function registerSalesHubRoutes(app, deps) {
         // The SESSION says who this is; the body is only a fallback for a
         // draft requested before sign-in existed.
         signedBy: (req.hubUser && req.hubUser.name) || (req.body && req.body.sentBy) || "",
+        signature: await signatureFor(req.hubUser).catch(() => SIGNATURE_HTML),
       });
 
       const assessment = assessDuplication({
