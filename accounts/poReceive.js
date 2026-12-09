@@ -88,6 +88,18 @@ export async function applyPlan({ api, client = TEST_CLIENT, poId, verdict, plan
     // ---- 2. split what isn't invoiced onto a new child PO (rows first, then cut the original)
     let childId = null;
     if ((plan.split || []).length) {
+      // Received stock can't leave the PO (BP: "Order Row has fulfilled stock"), so check BEFORE
+      // making anything: only what hasn't been booked in can move to the back order.
+      const notes = await api.get(`/warehouse-service/order/${poId}/goods-note/goods-in`);
+      const received = {};
+      for (const n of Object.values(notes || {})) for (const g of n.goodsMoved || []) received[g.purchaseOrderRowId] = (received[g.purchaseOrderRowId] || 0) + Number(g.quantity || 0);
+      const blocked = plan.split.filter(s => {
+        const r = po.orderRows[s.rowId];
+        return r && s.qty > Number(r.quantity.magnitude) - (received[s.rowId] || 0);
+      });
+      if (blocked.length) {
+        throw new Error(`can't split: ${blocked.map(s => `${s.sku} (${received[s.rowId]} of ${po.orderRows[s.rowId].quantity.magnitude} already received)`).join(', ')} - received stock can't move to a back order; a person needs to decide (nothing was changed for the split)`);
+      }
       const created = await api.post('/order-service/order', {
         orderTypeCode: 'PO', parentOrderId: Number(poId), reference: po.reference || '',
         parties: { supplier: { contactId: po.parties.supplier.contactId } },
