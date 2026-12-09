@@ -90,7 +90,8 @@ export async function applyPlan({ api, client = TEST_CLIENT, poId, verdict, plan
     if ((plan.split || []).length) {
       // Received stock can't leave the PO (BP: "Order Row has fulfilled stock"), so check BEFORE
       // making anything: only what hasn't been booked in can move to the back order.
-      const notes = await api.get(`/warehouse-service/order/${poId}/goods-note/goods-in`);
+      // BP answers 404 "No goods in notes found" when nothing has been received yet.
+      const notes = await api.get(`/warehouse-service/order/${poId}/goods-note/goods-in`).catch(e => { if (/-> 404/.test(e.message)) return {}; throw e; });
       const received = {};
       for (const n of Object.values(notes || {})) for (const g of n.goodsMoved || []) received[g.purchaseOrderRowId] = (received[g.purchaseOrderRowId] || 0) + Number(g.quantity || 0);
       const blocked = plan.split.filter(s => {
