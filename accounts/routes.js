@@ -9,7 +9,8 @@
 import { runBill } from './bill.js';
 import { runInvoiceRequest } from './invoiceRequest.js';
 import { emailOrderDocument } from '../bpWebSession.js';
-import { runAndStore, startReconcilerSchedule, getRun } from './reconcilerService.js';
+import { runAndStore, startReconcilerSchedule, getRun, liveBp } from './reconcilerService.js';
+import { extractInvoices, checkAgainstPo, reportText } from './supplierInvoice.js';
 import { ukDate, addDays } from './reconciler.js';
 
 const TEST_ACCOUNT = 'tuffbsitc';
@@ -97,6 +98,27 @@ export function registerAccountsRoutes(app, { getPool } = {}) {
             client: TEST_ACCOUNT,
           }),
         });
+      } else if (email.type === 'supplier-invoice') {
+        // TEST PHASE: read the PDF(s), check against the LIVE PO (read-only), report only.
+        const pdfs = (email.attachments || []).filter(a => /pdf/i.test(a.type || '') || /\.pdf$/i.test(a.name || ''));
+        if (!pdfs.length) {
+          result = { status: 'needs-person', reason: 'no PDF attached' };
+        } else {
+          const live = liveBp();
+          const results = [];
+          for (const a of pdfs) {
+            for (const invoice of await extractInvoices(a.base64)) {
+              results.push({ file: a.name, invoice, check: await checkAgainstPo(live, invoice) });
+            }
+          }
+          const counts = results.reduce((c, r) => ((c[r.check.verdict] = (c[r.check.verdict] || 0) + 1), c), {});
+          result = {
+            status: 'dry-run',
+            reason: Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(', '),
+            report: reportText(results),
+            results,
+          };
+        }
       } else {
         result = { status: 'needs-person', reason: `no automation for type "${email.type}" yet` };
       }

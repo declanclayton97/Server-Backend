@@ -15,7 +15,7 @@ function ukHHMM(d = new Date()) {
 }
 
 // ------------------------------------------------------------ live fetchers ----
-function liveBp() {
+export function liveBp() {
   const account = process.env.BRIGHTPEARL_ACCOUNT_ID, dc = process.env.BRIGHTPEARL_DATACENTER || 'euw1';
   const headers = { 'brightpearl-app-ref': process.env.BRIGHTPEARL_APP_REF, 'brightpearl-account-token': process.env.BRIGHTPEARL_API_TOKEN, Accept: 'application/json' };
   if (!account || !headers['brightpearl-app-ref'] || !headers['brightpearl-account-token']) throw new Error('live Brightpearl credentials not configured');
