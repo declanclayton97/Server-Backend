@@ -11,6 +11,7 @@
     "@resvg/resvg-js": "^2.6.2",
     "amazon-cognito-identity-js": "^6.3.16",
     "axios": "^1.5.0",
+    "braintree": "^3.41.1",
     "cors": "^2.8.5",
     "docusign-esign": "^10.0.0",
     "dotenv": "^16.4.5",

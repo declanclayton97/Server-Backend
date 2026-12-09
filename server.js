@@ -15834,7 +15834,7 @@ registerSalesHubRoutes(app, {
 });
 
 // Accounts automation (test phase: BP test account only). See accounts/routes.js.
-registerAccountsRoutes(app);
+registerAccountsRoutes(app, { getPool: () => pool });
 
 // Self-service returns: the public page at /returns (and returns.tuffshop.co.uk) plus
 // the staff queue. See returnsRoutes.js.

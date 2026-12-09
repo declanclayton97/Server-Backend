@@ -9,6 +9,8 @@
 import { runBill } from './bill.js';
 import { runInvoiceRequest } from './invoiceRequest.js';
 import { emailOrderDocument } from '../bpWebSession.js';
+import { runAndStore, startReconcilerSchedule, getRun } from './reconcilerService.js';
+import { ukDate, addDays } from './reconciler.js';
 
 const TEST_ACCOUNT = 'tuffbsitc';
 // TEST PHASE recipient = the watcher's own mailbox, sent by the Apps Script as
@@ -45,7 +47,33 @@ function authorised(req) {
   return !!secret && (req.query.secret || '') === secret;
 }
 
-export function registerAccountsRoutes(app) {
+export function registerAccountsRoutes(app, { getPool } = {}) {
+  // ---- Payment Reconciler (READ-ONLY port of the CCTV PC script) ----
+  if (getPool) startReconcilerSchedule(getPool);
+
+  // Latest (or ?date=) run with its files, for the Gmail watcher to mail to itself.
+  app.get('/api/accounts/reconciler/run', async (req, res) => {
+    if (!authorised(req)) return res.status(403).json({ error: 'forbidden' });
+    const pool = getPool && getPool();
+    if (!pool) return res.status(503).json({ error: 'no database' });
+    try {
+      const run = await getRun(pool, req.query.date ? String(req.query.date).slice(0, 10) : null);
+      if (!run) return res.json({ status: 'none' });
+      if (req.query.files !== '1') delete run.files;
+      res.json(run);
+    } catch (e) { res.status(500).json({ error: e.message }); }
+  });
+
+  // Start a run now (async). ?date=YYYY-MM-DD, default yesterday (UK).
+  app.post('/api/accounts/reconciler/run', async (req, res) => {
+    if (!authorised(req)) return res.status(403).json({ error: 'forbidden' });
+    const pool = getPool && getPool();
+    if (!pool) return res.status(503).json({ error: 'no database' });
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.date || '')) ? String(req.query.date) : addDays(ukDate(), -1);
+    runAndStore(pool, date);
+    res.json({ started: true, date });
+  });
+
   app.post('/api/accounts/inbound', async (req, res) => {
     if (!authorised(req)) return res.status(403).json({ error: 'forbidden' });
     const email = req.body || {};
