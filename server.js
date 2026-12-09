@@ -34,6 +34,7 @@ import { registerHubAuthRoutes } from './hubAuthRoutes.js';
 import { registerSalesHubRoutes } from './salesHubRoutes.js';
 import { inboxUnreadDeep, flaggedMessages, unreadMessages } from './graphMail.js';
 import { registerReturnsRoutes } from './returnsRoutes.js';
+import { registerAccountsRoutes } from './accounts/routes.js';
 import { registerPickingSheet } from './pickingSheet.js';
 import { registerSaleAlerts, saleAlertsOptOut } from './saleAlerts.js';
 import { registerCallReport } from './callReport.js';
@@ -15831,6 +15832,9 @@ registerSalesHubRoutes(app, {
   useDatabase,
   resolveSalesperson,
 });
+
+// Accounts automation (test phase: BP test account only). See accounts/routes.js.
+registerAccountsRoutes(app);
 
 // Self-service returns: the public page at /returns (and returns.tuffshop.co.uk) plus
 // the staff queue. See returnsRoutes.js.

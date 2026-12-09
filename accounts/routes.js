@@ -1,0 +1,95 @@
+// Accounts automation - inbound emails from the Gmail watcher (Apps Script on the
+// shared proofing Gmail account, Accounts-Automation/gmail/accounts-watch.gs).
+//
+// TEST PHASE: every Brightpearl call here goes to the TEST account (tuffbsitc) and
+// every email goes to our own Gmail. Nothing reaches live Brightpearl or a customer.
+//
+// POST /api/accounts/inbound?secret=...   body: { type, gmailId, from, date, subject, body, attachments }
+// GET  /api/accounts/probe-template?secret=...&orderId=&tpl=   dry-run of BP's Email/Print form
+import { runBill } from './bill.js';
+import { runInvoiceRequest } from './invoiceRequest.js';
+import { emailOrderDocument } from '../bpWebSession.js';
+
+const TEST_ACCOUNT = 'tuffbsitc';
+// TEST PHASE recipient = the watcher's own mailbox, sent by the Apps Script as
+// `watcherMailbox` (Session.getEffectiveUser()). Never the requester.
+const recipientFor = email => String(email.watcherMailbox || '').trim();
+// BP document template for a sales invoice in the Email/Print screen (7 = purchase order).
+const SALES_INVOICE_TEMPLATE_ID = 1;
+
+function testBp() {
+  const account = process.env.BP_TEST_ACCOUNT || TEST_ACCOUNT;
+  if (account !== TEST_ACCOUNT) throw new Error(`accounts automation is test-only; BP_TEST_ACCOUNT is "${account}"`);
+  const base = `https://${process.env.BP_TEST_DATACENTER || 'euw1'}.brightpearlconnect.com/public-api/${account}`;
+  const headers = { 'brightpearl-app-ref': process.env.BP_TEST_APP_REF, 'brightpearl-account-token': process.env.BP_TEST_TOKEN, 'Content-Type': 'application/json' };
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  async function call(method, p, body, attempt = 0) {
+    const res = await fetch(base + p, { method, headers, body: body == null ? undefined : JSON.stringify(body) });
+    if ((res.status === 429 || res.status === 503) && attempt < 6) { await sleep(2500); return call(method, p, body, attempt + 1); }
+    const text = await res.text();
+    let json; try { json = JSON.parse(text); } catch { json = null; }
+    if (!res.ok) throw new Error(`BP ${method} ${p} -> ${res.status}: ${json && json.errors ? json.errors.map(e => e.message).join('; ') : text.slice(0, 200)}`);
+    return json ? json.response : text;
+  }
+  async function search(p) {
+    const r = await call('GET', p);
+    const cols = r.metaData.columns.map(c => c.name);
+    return r.results.map(row => Object.fromEntries(cols.map((c, i) => [c, row[i]])));
+  }
+  return { account, get: p => call('GET', p), post: (p, b) => call('POST', p, b), search };
+}
+
+function authorised(req) {
+  const secret = process.env.ACCOUNTS_INBOUND_SECRET;
+  return !!secret && (req.query.secret || '') === secret;
+}
+
+export function registerAccountsRoutes(app) {
+  app.post('/api/accounts/inbound', async (req, res) => {
+    if (!authorised(req)) return res.status(403).json({ error: 'forbidden' });
+    const email = req.body || {};
+    const started = Date.now();
+    try {
+      const bp = testBp();
+      let result;
+      if (email.type === 'bill') {
+        result = await runBill(bp, email, { execute: true });
+      } else if (email.type === 'invoice-request') {
+        const to = recipientFor(email);
+        result = await runInvoiceRequest(bp, email, {
+          execute: !!to,
+          sendDoc: o => emailOrderDocument(o.orderId, {
+            contactId: o.customerContactId,
+            to,
+            subject: `TEST - Invoice ${o.invoiceRef} (order ${o.orderId})`,
+            message: `TEST PHASE - this would have gone to the requester.\n\nPlease find attached invoice ${o.invoiceRef}.`,
+            templateTypeId: SALES_INVOICE_TEMPLATE_ID,
+            send: true,
+            client: TEST_ACCOUNT,
+          }),
+        });
+      } else {
+        result = { status: 'needs-person', reason: `no automation for type "${email.type}" yet` };
+      }
+      console.log(`[accounts] ${email.type} ${email.gmailId || ''} -> ${result.status}${result.reason ? ': ' + result.reason : ''} (${Date.now() - started}ms)`);
+      res.json(result);
+    } catch (e) {
+      console.error(`[accounts] ${email.type} ${email.gmailId || ''} failed: ${e.message}`);
+      res.json({ status: 'error', reason: e.message });
+    }
+  });
+
+  // Dry-run only (send:false): shows the form BP renders for a template, so the right
+  // sales-invoice template id can be confirmed before anything is sent.
+  app.get('/api/accounts/probe-template', async (req, res) => {
+    if (!authorised(req)) return res.status(403).json({ error: 'forbidden' });
+    try {
+      const bp = testBp();
+      const o = (await bp.get(`/order-service/order/${Number(req.query.orderId)}`))[0];
+      const r = await emailOrderDocument(o.id, { contactId: o.parties.customer.contactId, to: 'probe-only', templateTypeId: Number(req.query.tpl || SALES_INVOICE_TEMPLATE_ID), send: false, client: TEST_ACCOUNT });
+      res.json({ orderId: o.id, tpl: Number(req.query.tpl || SALES_INVOICE_TEMPLATE_ID), defSubject: r.parsed.defSubject, defMessage: r.parsed.defMessagePreview, formPresent: r.parsed.formPresent, tokenFound: r.parsed.tokenFound });
+    } catch (e) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+}
