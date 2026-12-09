@@ -155,6 +155,33 @@ export function registerAccountsRoutes(app, { getPool } = {}) {
     } catch (e) { res.status(500).json({ error: e.message }); }
   });
 
+  // TEST ACCOUNT ONLY: post a form to a BP web page and show the raw answer (status, redirect,
+  // text). For working out screens. body: { path, pairs: [[k,v]...], tokenFrom: '/page' (adds its csrf) }
+  app.post('/api/accounts/probe-post', async (req, res) => {
+    if (!authorised(req)) return res.status(403).json({ error: 'forbidden' });
+    try {
+      const { path, pairs = [], tokenFrom, urlencoded = true } = req.body || {};
+      if (!String(path || '').startsWith('/')) return res.status(400).json({ error: 'path must start with /' });
+      const all = pairs.map(p => [String(p[0]), String(p[1])]);
+      if (tokenFrom) {
+        const page = (await fetchAuthed(`${BP_HOST}${tokenFrom}`, { client: TEST_ACCOUNT })).html || '';
+        const t = (page.match(/name=["']__fc_csrf_token["'][^>]*content=["']([^"']+)["']/i) || page.match(/content=["']([^"']+)["'][^>]*name=["']__fc_csrf_token["']/i) || [])[1];
+        if (t) all.push(['__fc_csrf_token', t]);
+      }
+      const { getSession, getCookieHeader } = await import('../bpWebSession.js');
+      const { jar } = await getSession(TEST_ACCOUNT);
+      const url = `${BP_HOST}${path}`;
+      const headers = { Cookie: await getCookieHeader(jar, url), Origin: BP_HOST, Referer: url, 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36' };
+      let body;
+      if (urlencoded) { body = new URLSearchParams(all).toString(); headers['Content-Type'] = 'application/x-www-form-urlencoded'; }
+      else { body = new FormData(); for (const [k, v] of all) body.append(k, v); }
+      const r = await fetch(url, { method: 'POST', headers, body, redirect: 'manual' });
+      const html = await r.text();
+      const text = html.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+      res.json({ status: r.status, location: r.headers.get('location'), sent: all.map(p => p[0]), length: html.length, text: text.slice(0, 1500) });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+  });
+
   // READ-ONLY: a slice of a Brightpearl web page on the TEST account (GET), for working out
   // the screens the accounts jobs will drive. ?path=/invoice_receive.php?oID=1&from=<regex>&len=4000
   app.get('/api/accounts/probe-page', async (req, res) => {
