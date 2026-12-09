@@ -82,6 +82,11 @@ export async function extractInvoices(pdfBase64, { client = new Anthropic() } = 
 
 // ------------------------------------------------------------------ PO check ----
 const norm = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+// Invoice letterhead -> names the PO's supplier contact may carry instead.
+const SUPPLIER_ALIASES = {
+  HULTAFORS: ['SNICKERS', 'SOLIDGEAR', 'TOEGUARD'],
+};
 const round2 = n => Math.round(n * 100) / 100;
 const gbp = n => `£${Number(n).toFixed(2)}`;
 
@@ -160,7 +165,8 @@ export async function checkAgainstPo(bp, inv, { tolerance = NET_TOLERANCE } = {}
     } catch { /* name check is advisory */ }
   }
   const invWord = norm((inv.supplier_name || '').split(/\s+/)[0]);
-  if (supplierNames.length && invWord && !supplierNames.some(n => norm(n).includes(invWord) || invWord.includes(norm(n).slice(0, 5)))) {
+  const aliases = [invWord, ...(SUPPLIER_ALIASES[invWord] || [])];
+  if (supplierNames.length && invWord && !supplierNames.some(n => aliases.some(a => norm(n).includes(a) || a.includes(norm(n).slice(0, 5))))) {
     reasons.push(`supplier on invoice "${inv.supplier_name}" doesn't look like the PO supplier "${supplierNames.join(', ')}"`);
   }
 
@@ -172,27 +178,40 @@ export async function checkAgainstPo(bp, inv, { tolerance = NET_TOLERANCE } = {}
   const poNet = round2(pos.reduce((s, o) => s + Number((o.totalValue && o.totalValue.net) || 0), 0));
   const invNet = round2(Number(inv.net_total || 0));
   const diff = round2(invNet - poNet);
-  if (Math.abs(diff) > tolerance) reasons.push(`PRICE: invoice net ${gbp(invNet)} vs PO net ${gbp(poNet)} (${diff > 0 ? '+' : ''}${gbp(diff)})`);
-  else notes.push(`net ${gbp(invNet)} matches PO ${gbp(poNet)}${diff ? ` (within ${gbp(tolerance)})` : ''}`);
-
-  // Lines: supplier SKU on the PO row vs the invoice line (PO rows carry the supplier SKU).
-  const poRows = pos.flatMap(o => Object.values(o.orderRows || {}).map(r => ({ po: o.id, sku: r.productSku || '', name: r.productName || '', qty: Number(r.quantity && r.quantity.magnitude || 0), unit: Number(r.rowValue && r.rowValue.rowNet && r.rowValue.rowNet.value || 0) / (Number(r.quantity && r.quantity.magnitude) || 1) })));
-  const lineIssues = [];
+  // Lines: SKU on the PO row vs the invoice line. Some suppliers' codes match ours, some
+  // (Ralawise) don't - unmatched codes only matter when the totals disagree.
+  const poRows = pos.flatMap(o => Object.values(o.orderRows || {}).map(r => ({ po: o.id, sku: r.productSku || '', name: r.productName || '', qty: Number(r.quantity && r.quantity.magnitude || 0), net: Number(r.rowValue && r.rowValue.rowNet && r.rowValue.rowNet.value || 0), unit: Number(r.rowValue && r.rowValue.rowNet && r.rowValue.rowNet.value || 0) / (Number(r.quantity && r.quantity.magnitude) || 1) })));
+  const lineIssues = [], used = new Set();
+  let allFound = (inv.lines || []).length > 0, samePrices = true;
   for (const l of inv.lines || []) {
     const k = norm(l.sku);
-    const row = k && poRows.find(r => norm(r.sku) === k || norm(r.sku).endsWith(k) || k.endsWith(norm(r.sku)));
-    if (!row) { lineIssues.push(`${l.sku || l.description}: not found on the PO`); continue; }
+    const row = k && poRows.find(r => !used.has(r) && (norm(r.sku) === k || norm(r.sku).endsWith(k) || k.endsWith(norm(r.sku))));
+    if (!row) { allFound = false; lineIssues.push(`${l.sku || l.description}: code not on the PO`); continue; }
+    used.add(row);
     if (Number(l.qty) !== row.qty) lineIssues.push(`${l.sku}: qty ${l.qty} invoiced vs ${row.qty} ordered`);
-    if (Math.abs(Number(l.unit_net) - row.unit) > 0.01) lineIssues.push(`${l.sku}: ${gbp(l.unit_net)} each invoiced vs ${gbp(row.unit)} on PO`);
+    if (Math.abs(Number(l.unit_net) - row.unit) > 0.01) { samePrices = false; lineIssues.push(`${l.sku}: ${gbp(l.unit_net)} each invoiced vs ${gbp(row.unit)} on PO`); }
   }
-  // Line differences explain a price query; on their own (totals agree) they're notes, since
-  // supplier codes often differ from ours.
-  if (reasons.some(r => r.startsWith('PRICE'))) reasons.push(...lineIssues);
-  else notes.push(...lineIssues.map(s => `line: ${s}`));
+
+  if (Math.abs(diff) <= tolerance) {
+    notes.push(`net ${gbp(invNet)} matches PO ${gbp(poNet)}${diff ? ` (within ${gbp(tolerance)})` : ''}`);
+    notes.push(...lineIssues.map(s => `line: ${s}`));
+    // Totals agree exactly-ish, so a letterhead/supplier-name difference is only a note.
+    for (let i = reasons.length - 1; i >= 0; i--) if (reasons[i].startsWith('supplier on invoice')) notes.push(reasons.splice(i, 1)[0]);
+  } else if (diff < 0 && allFound && samePrices && used.size < poRows.length) {
+    // Every invoiced line is on the PO at the PO price; the PO just has more on it.
+    const missing = poRows.filter(r => !used.has(r));
+    reasons.push(`PART: invoice covers only part of PO ${pos.map(o => o.id).join(', ')} - not invoiced yet: ${missing.map(r => `${r.sku} x${r.qty} (${gbp(r.net)})`).join(', ')}. The PO needs splitting before this can be received.`);
+  } else {
+    reasons.push(`PRICE: invoice net ${gbp(invNet)} vs PO net ${gbp(poNet)} (${diff > 0 ? '+' : ''}${gbp(diff)}${diff < 0 ? ', invoice is CHEAPER' : ''})`);
+    const priced = lineIssues.filter(s => !s.endsWith('code not on the PO'));
+    reasons.push(...priced);
+    const unmatched = lineIssues.length - priced.length;
+    if (unmatched) notes.push(`${unmatched} invoice line code(s) don't match PO codes (supplier's own codes), so lines couldn't be compared one by one`);
+  }
 
   const invoiceDate = inv.invoice_date || null;
   return {
-    verdict: reasons.length ? 'query' : 'receive',
+    verdict: reasons.some(r => r.startsWith('PART')) ? 'person' : reasons.length ? 'query' : 'receive',
     poIds: pos.map(o => o.id),
     reasons, notes,
     wouldSet: reasons.length ? { status: 'Query', supplierRefSuffix: reasons.some(r => r.startsWith('PRICE')) ? 'PRICE' : null }
