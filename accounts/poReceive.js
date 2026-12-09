@@ -24,16 +24,20 @@ function transport(client) {
   return {
     host: BP_HOST, client,
     async get(url) { return (await fetchAuthed(url, { client })).html || ''; },
-    async post(url, pairs) {
+    // urlencoded: post as a plain HTML form (no enctype) does - the receive pop-up's form.
+    async post(url, pairs, { urlencoded = false } = {}) {
       const { jar } = await getSession(client);
-      const fd = new FormData();
-      for (const [k, v] of pairs) fd.append(k, v);
-      const res = await fetch(url, { method: 'POST', headers: { Cookie: await getCookieHeader(jar, url), Origin: BP_HOST, Referer: url }, body: fd, redirect: 'manual' });
+      let body;
+      const headers = { Cookie: await getCookieHeader(jar, url), Origin: BP_HOST, Referer: url, 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' };
+      if (urlencoded) { body = new URLSearchParams(pairs).toString(); headers['Content-Type'] = 'application/x-www-form-urlencoded'; }
+      else { body = new FormData(); for (const [k, v] of pairs) body.append(k, v); }
+      const res = await fetch(url, { method: 'POST', headers, body, redirect: 'manual' });
       if (![200, 302, 303].includes(res.status)) throw new Error(`${url.split('?')[0].split('/').pop()} answered ${res.status}`);
-      return { status: res.status, html: await res.text() };
+      return { status: res.status, location: res.headers.get('location'), html: await res.text() };
     },
   };
 }
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 const csrfOf = html => (html.match(/name=["']__fc_csrf_token["'][^>]*content=["']([^"']+)["']/i) || html.match(/content=["']([^"']+)["'][^>]*name=["']__fc_csrf_token["']/i) || [])[1] || '';
 
 /**
@@ -158,13 +162,13 @@ export async function applyPlan({ api, client = TEST_CLIENT, poId, verdict, plan
     const token = csrfOf(form);
     if (token) pairs.push(['__fc_csrf_token', token]);
     pairs.push(['Submit', 'Receive Invoice']);
-    const posted = await web.post(recvUrl, pairs);
+    const posted = await web.post(recvUrl, pairs, { urlencoded: true });
     po = await getPo(poId);
     const ref = ((po.invoices || [])[0] || {}).invoiceReference;
     if (ref !== invoice.invoice_number) {
       const text = String(posted.html || '').replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
       const msg = (text.match(/(error|warning|cannot|can't|must|invalid|please)[^.]{0,200}/i) || [])[0] || text.slice(0, 300);
-      throw new Error(`Receive invoice didn't take (invoice ref now "${ref || ''}"; BP answered ${posted.status}: ${msg.trim()}; sent ${pairs.map(p => p[0]).join(',')})`);
+      throw new Error(`Receive invoice didn't take (invoice ref now "${ref || ''}"; BP answered ${posted.status}${posted.location ? ` -> ${posted.location}` : ''}: ${msg.trim()}; sent ${pairs.map(p => p[0]).join(',')})`);
     }
     done(`invoice ${invoice.invoice_number} received on PO ${poId} (status ${po.orderStatus && po.orderStatus.name})`);
     return { ok: true, steps, childId };
