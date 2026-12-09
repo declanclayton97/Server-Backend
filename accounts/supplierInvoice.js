@@ -8,6 +8,8 @@ import Anthropic from '@anthropic-ai/sdk';
 // Invoice vs PO differences up to this much (net, GBP) still count as a match.
 
 export const NET_TOLERANCE = 0.005;   // Dec, 9 Dec: no tolerance (half a penny = float noise only)
+// Dec, 9 Dec: dearer lines are corrected and received while the total extra is within this; over = Query.
+export const DEARER_ALLOWANCE = 0.25;
 
 const INVOICE_SCHEMA = {
   type: 'object',
@@ -216,8 +218,11 @@ export async function checkAgainstPo(bp, inv, { tolerance = NET_TOLERANCE, align
     if (!row) { problems.push(`${l.sku || l.description} x${l.qty} (${gbp(l.line_net)}) is not on the PO`); return; }
     const q = Number(l.qty), unit = Number(l.unit_net);
     if (q > row.qty) problems.push(`${l.sku}: ${q} invoiced but only ${row.qty} ordered`);
-    if (unit > row.unit + 0.005) dearer.push(`${row.sku}: ${gbp(unit)} each invoiced vs ${gbp(row.unit)} on PO`);
-    else if (unit < row.unit - 0.005) priceChanges.push({ po: row.po, rowId: row.rowId, sku: row.sku, from: round2(row.unit), to: round2(unit), qty: Math.min(q, row.qty) });
+    if (Math.abs(unit - row.unit) > 0.005) {
+      const change = { po: row.po, rowId: row.rowId, sku: row.sku, from: round2(row.unit), to: round2(unit), qty: Math.min(q, row.qty) };
+      priceChanges.push(change);
+      if (unit > row.unit) dearer.push(change);
+    }
     if (q < row.qty) split.push({ po: row.po, rowId: row.rowId, sku: row.sku, qty: row.qty - q, unit: round2(row.unit) });
   });
   for (const row of poRows) if (!usedRows.has(row)) split.push({ po: row.po, rowId: row.rowId, sku: row.sku, qty: row.qty, unit: round2(row.unit), wholeRow: true });
@@ -227,15 +232,22 @@ export async function checkAgainstPo(bp, inv, { tolerance = NET_TOLERANCE, align
   const linesNet = round2((inv.lines || []).reduce((s, l) => s + Number(l.line_net || 0), 0));
   if (!problems.length && Math.abs(linesNet - invNet) > tolerance) problems.push(`invoice lines add up to ${gbp(linesNet)} but the invoice net is ${gbp(invNet)} (carriage/surcharge ${gbp(invNet - linesNet)}?)`);
 
-  if (dearer.length) {
-    reasons.push(`PRICE: invoice net ${gbp(invNet)} vs PO net ${gbp(poNet)} (+${gbp(diff)}) - supplier has charged more`, ...dearer);
+  // Dec, 9 Dec: dearer lines are corrected too while the TOTAL extra charged is within 25p;
+  // anything over goes to Query.
+  const dearerExtra = round2(dearer.reduce((s, c) => s + (c.to - c.from) * c.qty, 0));
+  if (dearerExtra > DEARER_ALLOWANCE + 0.005) {
+    reasons.push(`PRICE: ${dearer.length} line(s) invoiced dearer than the PO, +${gbp(dearerExtra)} in total (invoice net ${gbp(invNet)} vs PO net ${gbp(poNet)})`,
+      ...dearer.map(c => `${c.sku}: ${gbp(c.to)} each invoiced vs ${gbp(c.from)} on PO`));
   } else if (problems.length) {
     reasons.push(...problems);
     return { verdict: 'person', poIds: pos.map(o => o.id), reasons, notes };
   } else {
     // Cheaper and/or part-invoice: correct the PO, split the rest off, then receive.
     for (let i = reasons.length - 1; i >= 0; i--) if (reasons[i].startsWith('supplier on invoice')) notes.push(reasons.splice(i, 1)[0]);
-    if (priceChanges.length) notes.push(`invoice is ${gbp(-round2(priceChanges.reduce((s, c) => s + (c.from - c.to) * c.qty, 0)))} cheaper - PO prices corrected to the invoice`);
+    if (priceChanges.length) {
+      const saved = round2(priceChanges.reduce((s, c) => s + (c.from - c.to) * c.qty, 0));
+      notes.push(`PO prices corrected to the invoice: ${saved >= 0 ? `${gbp(saved)} cheaper` : `${gbp(-saved)} dearer`} overall${dearer.length ? ` (${dearer.length} line(s) dearer by ${gbp(dearerExtra)}, within the 25p allowance)` : ''}`);
+    }
     if (split.length) notes.push(`part-invoice - ${split.length} line(s) move to a new child PO`);
   }
   return finish({ reasons, notes, pos, inv, plan: { priceChanges, split } });

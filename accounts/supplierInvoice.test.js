@@ -72,8 +72,21 @@ test('price difference -> query with PRICE', async () => {
   const bp = fakeBp({ 500100: po(500100, 971.6, [['B1', 1, 971.6]]) }, {}, contacts);
   const r = await checkAgainstPo(bp, inv({ net_total: 991, lines: [{ sku: 'B1', description: '', qty: 1, unit_net: 991, line_net: 991 }] }));
   assert.equal(r.verdict, 'query');
-  assert.match(r.reasons[0], /^PRICE: invoice net £991\.00 vs PO net £971\.60 \(\+£19\.40\)/);
+  assert.match(r.reasons[0], /^PRICE: 1 line\(s\) invoiced dearer than the PO, \+£19\.40 in total/);
   assert.equal(r.plan.supplierRefSuffix, 'PRICE');
+});
+
+test('dearer by 25p in total -> corrected and received', async () => {
+  const bp = fakeBp({ 500100: po(500100, 10, [['A1', 5, 10]]) }, {}, contacts);
+  const r = await checkAgainstPo(bp, inv({ net_total: 10.25, lines: [{ sku: 'A1', description: '', qty: 5, unit_net: 2.05, line_net: 10.25 }] }));
+  assert.equal(r.verdict, 'receive');
+  assert.deepEqual(r.plan.priceChanges.map(c => [c.from, c.to]), [[2, 2.05]]);
+});
+
+test('dearer by 30p in total -> query', async () => {
+  const bp = fakeBp({ 500100: po(500100, 10, [['A1', 5, 10]]) }, {}, contacts);
+  const r = await checkAgainstPo(bp, inv({ net_total: 10.3, lines: [{ sku: 'A1', description: '', qty: 5, unit_net: 2.06, line_net: 10.3 }] }));
+  assert.equal(r.verdict, 'query');
 });
 
 test('Hultafors letterhead on a Snickers PO is fine', async () => {
