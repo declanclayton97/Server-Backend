@@ -14,8 +14,9 @@ const TEST_ACCOUNT = 'tuffbsitc';
 // TEST PHASE recipient = the watcher's own mailbox, sent by the Apps Script as
 // `watcherMailbox` (Session.getEffectiveUser()). Never the requester.
 const recipientFor = email => String(email.watcherMailbox || '').trim();
-// BP document template for a sales invoice in the Email/Print screen (7 = purchase order).
-const SALES_INVOICE_TEMPLATE_ID = 1;
+// BP document template for a sales invoice in the Email/Print screen. Probed on tuffbsitc
+// 9 Dec: 3 order update, 4 order confirmation, 5 "TuffShop Invoice", 6 credit note, 7 PO.
+const SALES_INVOICE_TEMPLATE_ID = 5;
 
 function testBp() {
   const account = process.env.BP_TEST_ACCOUNT || TEST_ACCOUNT;
