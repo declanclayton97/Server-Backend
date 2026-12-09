@@ -8,7 +8,7 @@
 // GET  /api/accounts/probe-template?secret=...&orderId=&tpl=   dry-run of BP's Email/Print form
 import { runBill } from './bill.js';
 import { runInvoiceRequest } from './invoiceRequest.js';
-import { emailOrderDocument } from '../bpWebSession.js';
+import { emailOrderDocument, fetchAuthed, BP_HOST } from '../bpWebSession.js';
 import { runAndStore, startReconcilerSchedule, getRun, liveBp } from './reconcilerService.js';
 import { extractInvoices, checkAgainstPo, reportText, alignLines } from './supplierInvoice.js';
 import { ukDate, addDays } from './reconciler.js';
@@ -128,6 +128,21 @@ export function registerAccountsRoutes(app, { getPool } = {}) {
       console.error(`[accounts] ${email.type} ${email.gmailId || ''} failed: ${e.message}`);
       res.json({ status: 'error', reason: e.message });
     }
+  });
+
+  // READ-ONLY: a slice of a Brightpearl web page on the TEST account (GET), for working out
+  // the screens the accounts jobs will drive. ?path=/invoice_receive.php?oID=1&from=<regex>&len=4000
+  app.get('/api/accounts/probe-page', async (req, res) => {
+    if (!authorised(req)) return res.status(403).json({ error: 'forbidden' });
+    try {
+      const path = String(req.query.path || '/');
+      if (!path.startsWith('/')) return res.status(400).json({ error: 'path must start with /' });
+      const r = await fetchAuthed(`${BP_HOST}${path}`, { client: TEST_ACCOUNT, method: 'GET' });
+      const html = r.html || '';
+      const at = req.query.from ? html.search(new RegExp(String(req.query.from), 'i')) : 0;
+      const len = Math.min(Number(req.query.len) || 4000, 20000);
+      res.json({ status: r.status, length: html.length, at, slice: at < 0 ? null : html.slice(at, at + len) });
+    } catch (e) { res.status(500).json({ error: e.message }); }
   });
 
   // Dry-run only (send:false): shows the form BP renders for a template, so the right
