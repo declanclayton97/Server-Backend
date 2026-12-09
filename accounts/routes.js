@@ -10,7 +10,7 @@ import { runBill } from './bill.js';
 import { runInvoiceRequest } from './invoiceRequest.js';
 import { emailOrderDocument } from '../bpWebSession.js';
 import { runAndStore, startReconcilerSchedule, getRun, liveBp } from './reconcilerService.js';
-import { extractInvoices, checkAgainstPo, reportText } from './supplierInvoice.js';
+import { extractInvoices, checkAgainstPo, reportText, alignLines } from './supplierInvoice.js';
 import { ukDate, addDays } from './reconciler.js';
 
 const TEST_ACCOUNT = 'tuffbsitc';
@@ -108,7 +108,7 @@ export function registerAccountsRoutes(app, { getPool } = {}) {
           const results = [];
           for (const a of pdfs) {
             for (const invoice of await extractInvoices(a.base64)) {
-              results.push({ file: a.name, invoice, check: await checkAgainstPo(live, invoice) });
+              results.push({ file: a.name, invoice, check: await checkAgainstPo(live, invoice, { align: (l, r) => alignLines(l, r) }) });
             }
           }
           const counts = results.reduce((c, r) => ((c[r.check.verdict] = (c[r.check.verdict] || 0) + 1), c), {});

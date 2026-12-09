@@ -25,14 +25,47 @@ test('part-delivery: lands on the uninvoiced child PO, not the quoted original',
   const r = await checkAgainstPo(bp, inv());
   assert.equal(r.verdict, 'receive');
   assert.deepEqual(r.poIds, [500101]);
-  assert.equal(r.wouldSet.taxDate, '2026-12-08');
+  assert.equal(r.plan.taxDate, '2026-12-08');
 });
 
-test('part-invoice of a PO -> needs a person (PO must be split)', async () => {
+test('part-invoice -> receive, rest of the PO moves to a new child PO', async () => {
   const bp = fakeBp({ 500100: po(500100, 63, [['AB664G8RL', 1, 21], ['AB664G8RM', 2, 42]]) }, {}, contacts);
   const r = await checkAgainstPo(bp, inv({ net_total: 42, lines: [{ sku: 'AB664G8RM', description: '', qty: 2, unit_net: 21, line_net: 42 }] }));
+  assert.equal(r.verdict, 'receive');
+  assert.deepEqual(r.plan.split, [{ po: 500100, rowId: 0, sku: 'AB664G8RL', qty: 1, unit: 21, wholeRow: true }]);
+  assert.deepEqual(r.plan.priceChanges, []);
+});
+
+test('part quantity on a row -> the remaining qty is split off', async () => {
+  const bp = fakeBp({ 500100: po(500100, 50, [['A1', 5, 50]]) }, {}, contacts);
+  const r = await checkAgainstPo(bp, inv({ net_total: 30, lines: [{ sku: 'A1', description: '', qty: 3, unit_net: 10, line_net: 30 }] }));
+  assert.equal(r.verdict, 'receive');
+  assert.deepEqual(r.plan.split, [{ po: 500100, rowId: 0, sku: 'A1', qty: 2, unit: 10 }]);
+});
+
+test('cheaper invoice with supplier codes -> paired by description, PO corrected, receive', async () => {
+  const bp = fakeBp({ 500100: po(500100, 18.78, [['GD56-ROY-L', 1, 7.4], ['GD56-NAV-XL', 2, 11.38]]) }, {}, contacts);
+  const align = async (lines, rows) => lines.map(l => rows.findIndex(r => r.sku === (l.sku === 'GD056ROYAL' ? 'GD56-ROY-L' : 'GD56-NAV-XL')));
+  const r = await checkAgainstPo(bp, inv({ net_total: 16.86, lines: [
+    { sku: 'GD056ROYAL', description: 'LGE ROYAL GD056', qty: 1, unit_net: 5.62, line_net: 5.62 },
+    { sku: 'GD056NAVYXL', description: 'XL NAVY GD056', qty: 2, unit_net: 5.62, line_net: 11.24 },
+  ] }), { align });
+  assert.equal(r.verdict, 'receive');
+  assert.deepEqual(r.plan.priceChanges.map(c => [c.sku, c.from, c.to]), [['GD56-ROY-L', 7.4, 5.62], ['GD56-NAV-XL', 5.69, 5.62]]);
+});
+
+test('a penny out is a difference (no tolerance)', async () => {
+  const bp = fakeBp({ 500100: po(500100, 7.31, [['671-40-Y-M', 1, 7.31]]) }, {}, contacts);
+  const r = await checkAgainstPo(bp, inv());
+  assert.equal(r.verdict, 'receive');
+  assert.deepEqual(r.plan.priceChanges.map(c => [c.from, c.to]), [[7.31, 7.3]]);
+});
+
+test('invoice line not on the PO -> needs a person', async () => {
+  const bp = fakeBp({ 500100: po(500100, 20, [['A1', 1, 20]]) }, {}, contacts);
+  const r = await checkAgainstPo(bp, inv({ net_total: 27.3, lines: [{ sku: 'A1', description: '', qty: 1, unit_net: 20, line_net: 20 }, { sku: 'ZZ9', description: '', qty: 1, unit_net: 7.3, line_net: 7.3 }] }));
   assert.equal(r.verdict, 'person');
-  assert.match(r.reasons[0], /^PART: .*AB664G8RL x1/);
+  assert.match(r.reasons.join(), /ZZ9 x1 .* is not on the PO/);
 });
 
 test('price difference -> query with PRICE', async () => {
@@ -40,7 +73,7 @@ test('price difference -> query with PRICE', async () => {
   const r = await checkAgainstPo(bp, inv({ net_total: 991, lines: [{ sku: 'B1', description: '', qty: 1, unit_net: 991, line_net: 991 }] }));
   assert.equal(r.verdict, 'query');
   assert.match(r.reasons[0], /^PRICE: invoice net £991\.00 vs PO net £971\.60 \(\+£19\.40\)/);
-  assert.equal(r.wouldSet.supplierRefSuffix, 'PRICE');
+  assert.equal(r.plan.supplierRefSuffix, 'PRICE');
 });
 
 test('Hultafors letterhead on a Snickers PO is fine', async () => {

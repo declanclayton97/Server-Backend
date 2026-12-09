@@ -6,8 +6,8 @@
 import Anthropic from '@anthropic-ai/sdk';
 
 // Invoice vs PO differences up to this much (net, GBP) still count as a match.
-// Dec to confirm the real tolerance.
-export const NET_TOLERANCE = 0.50;
+
+export const NET_TOLERANCE = 0.005;   // Dec, 9 Dec: no tolerance (half a penny = float noise only)
 
 const INVOICE_SCHEMA = {
   type: 'object',
@@ -117,7 +117,7 @@ export async function poFamily(bp, roots, maxDepth = 5) {
 }
 
 // bp(path) = GET against LIVE Brightpearl, returns `response`.
-export async function checkAgainstPo(bp, inv, { tolerance = NET_TOLERANCE } = {}) {
+export async function checkAgainstPo(bp, inv, { tolerance = NET_TOLERANCE, align = null } = {}) {
   const reasons = [], notes = [];
   if (inv.document_type === 'credit_note') return { verdict: 'person', reasons: ['credit note - goes to the purchase-credit procedure, not receiving'] };
   if (inv.document_type !== 'invoice') return { verdict: 'person', reasons: ['not an invoice'] };
@@ -174,49 +174,106 @@ export async function checkAgainstPo(bp, inv, { tolerance = NET_TOLERANCE } = {}
   const received = pos.filter(o => (o.invoices || []).some(i => i.invoiceReference));
   if (received.length) reasons.push(`already has an invoice: ${received.map(o => `${o.id} (${o.invoices.map(i => i.invoiceReference).filter(Boolean).join(', ')})`).join('; ')}`);
 
-  // Totals: PO net (all rows, incl. any carriage row) vs invoice net.
+  // Totals: PO net (all rows, incl. any carriage row) vs invoice net. Dec, 9 Dec: NO tolerance.
   const poNet = round2(pos.reduce((s, o) => s + Number((o.totalValue && o.totalValue.net) || 0), 0));
   const invNet = round2(Number(inv.net_total || 0));
   const diff = round2(invNet - poNet);
-  // Lines: SKU on the PO row vs the invoice line. Some suppliers' codes match ours, some
-  // (Ralawise) don't - unmatched codes only matter when the totals disagree.
-  const poRows = pos.flatMap(o => Object.values(o.orderRows || {}).map(r => ({ po: o.id, sku: r.productSku || '', name: r.productName || '', qty: Number(r.quantity && r.quantity.magnitude || 0), net: Number(r.rowValue && r.rowValue.rowNet && r.rowValue.rowNet.value || 0), unit: Number(r.rowValue && r.rowValue.rowNet && r.rowValue.rowNet.value || 0) / (Number(r.quantity && r.quantity.magnitude) || 1) })));
-  const lineIssues = [], used = new Set();
-  let allFound = (inv.lines || []).length > 0, samePrices = true;
-  for (const l of inv.lines || []) {
-    const k = norm(l.sku);
-    const row = k && poRows.find(r => !used.has(r) && (norm(r.sku) === k || norm(r.sku).endsWith(k) || k.endsWith(norm(r.sku))));
-    if (!row) { allFound = false; lineIssues.push(`${l.sku || l.description}: code not on the PO`); continue; }
-    used.add(row);
-    if (Number(l.qty) !== row.qty) lineIssues.push(`${l.sku}: qty ${l.qty} invoiced vs ${row.qty} ordered`);
-    if (Math.abs(Number(l.unit_net) - row.unit) > 0.01) { samePrices = false; lineIssues.push(`${l.sku}: ${gbp(l.unit_net)} each invoiced vs ${gbp(row.unit)} on PO`); }
-  }
+  const poRows = pos.flatMap(o => Object.entries(o.orderRows || {}).map(([rowId, r]) => {
+    const qty = Number(r.quantity && r.quantity.magnitude || 0), net = Number(r.rowValue && r.rowValue.rowNet && r.rowValue.rowNet.value || 0);
+    return { po: o.id, rowId: Number(rowId), sku: r.productSku || '', name: r.productName || '', qty, net, unit: qty ? net / qty : net };
+  }));
 
   if (Math.abs(diff) <= tolerance) {
-    notes.push(`net ${gbp(invNet)} matches PO ${gbp(poNet)}${diff ? ` (within ${gbp(tolerance)})` : ''}`);
-    notes.push(...lineIssues.map(s => `line: ${s}`));
-    // Totals agree exactly-ish, so a letterhead/supplier-name difference is only a note.
+    // Totals agree to the penny: receive as it is. Letterhead / code differences are notes.
+    notes.push(`net ${gbp(invNet)} matches PO ${gbp(poNet)}`);
     for (let i = reasons.length - 1; i >= 0; i--) if (reasons[i].startsWith('supplier on invoice')) notes.push(reasons.splice(i, 1)[0]);
-  } else if (diff < 0 && allFound && samePrices && used.size < poRows.length) {
-    // Every invoiced line is on the PO at the PO price; the PO just has more on it.
-    const missing = poRows.filter(r => !used.has(r));
-    reasons.push(`PART: invoice covers only part of PO ${pos.map(o => o.id).join(', ')} - not invoiced yet: ${missing.map(r => `${r.sku} x${r.qty} (${gbp(r.net)})`).join(', ')}. The PO needs splitting before this can be received.`);
-  } else {
-    reasons.push(`PRICE: invoice net ${gbp(invNet)} vs PO net ${gbp(poNet)} (${diff > 0 ? '+' : ''}${gbp(diff)}${diff < 0 ? ', invoice is CHEAPER' : ''})`);
-    const priced = lineIssues.filter(s => !s.endsWith('code not on the PO'));
-    reasons.push(...priced);
-    const unmatched = lineIssues.length - priced.length;
-    if (unmatched) notes.push(`${unmatched} invoice line code(s) don't match PO codes (supplier's own codes), so lines couldn't be compared one by one`);
+    return finish({ reasons, notes, pos, inv, plan: { priceChanges: [], split: [] } });
   }
 
-  const invoiceDate = inv.invoice_date || null;
+  // Totals differ: pair every invoice line with its PO row, by code first, then (supplier's
+  // own codes, e.g. Ralawise) by asking Claude to pair the rest.
+  const pairs = new Map();   // invoice line index -> poRow
+  const usedRows = new Set();
+  (inv.lines || []).forEach((l, i) => {
+    const k = norm(l.sku);
+    const row = k && poRows.find(r => !usedRows.has(r) && (norm(r.sku) === k || norm(r.sku).endsWith(k) || k.endsWith(norm(r.sku))));
+    if (row) { pairs.set(i, row); usedRows.add(row); }
+  });
+  const unpairedIdx = (inv.lines || []).map((_, i) => i).filter(i => !pairs.has(i));
+  if (unpairedIdx.length && align) {
+    const freeRows = poRows.filter(r => !usedRows.has(r));
+    const map = await align(unpairedIdx.map(i => inv.lines[i]), freeRows);
+    map.forEach((rowIdx, j) => {
+      const row = rowIdx == null ? null : freeRows[rowIdx];
+      if (row && !usedRows.has(row)) { pairs.set(unpairedIdx[j], row); usedRows.add(row); }
+    });
+    notes.push(`${unpairedIdx.length} line(s) paired by description (supplier's own codes)`);
+  }
+
+  const problems = [], dearer = [], priceChanges = [], split = [];
+  (inv.lines || []).forEach((l, i) => {
+    const row = pairs.get(i);
+    if (!row) { problems.push(`${l.sku || l.description} x${l.qty} (${gbp(l.line_net)}) is not on the PO`); return; }
+    const q = Number(l.qty), unit = Number(l.unit_net);
+    if (q > row.qty) problems.push(`${l.sku}: ${q} invoiced but only ${row.qty} ordered`);
+    if (unit > row.unit + 0.005) dearer.push(`${row.sku}: ${gbp(unit)} each invoiced vs ${gbp(row.unit)} on PO`);
+    else if (unit < row.unit - 0.005) priceChanges.push({ po: row.po, rowId: row.rowId, sku: row.sku, from: round2(row.unit), to: round2(unit), qty: Math.min(q, row.qty) });
+    if (q < row.qty) split.push({ po: row.po, rowId: row.rowId, sku: row.sku, qty: row.qty - q, unit: round2(row.unit) });
+  });
+  for (const row of poRows) if (!usedRows.has(row)) split.push({ po: row.po, rowId: row.rowId, sku: row.sku, qty: row.qty, unit: round2(row.unit), wholeRow: true });
+
+  // After the changes the PO must equal the invoice exactly, or something is unexplained
+  // (carriage, a surcharge, a line we couldn't pair).
+  const linesNet = round2((inv.lines || []).reduce((s, l) => s + Number(l.line_net || 0), 0));
+  if (!problems.length && Math.abs(linesNet - invNet) > tolerance) problems.push(`invoice lines add up to ${gbp(linesNet)} but the invoice net is ${gbp(invNet)} (carriage/surcharge ${gbp(invNet - linesNet)}?)`);
+
+  if (dearer.length) {
+    reasons.push(`PRICE: invoice net ${gbp(invNet)} vs PO net ${gbp(poNet)} (+${gbp(diff)}) - supplier has charged more`, ...dearer);
+  } else if (problems.length) {
+    reasons.push(...problems);
+    return { verdict: 'person', poIds: pos.map(o => o.id), reasons, notes };
+  } else {
+    // Cheaper and/or part-invoice: correct the PO, split the rest off, then receive.
+    for (let i = reasons.length - 1; i >= 0; i--) if (reasons[i].startsWith('supplier on invoice')) notes.push(reasons.splice(i, 1)[0]);
+    if (priceChanges.length) notes.push(`invoice is ${gbp(-round2(priceChanges.reduce((s, c) => s + (c.from - c.to) * c.qty, 0)))} cheaper - PO prices corrected to the invoice`);
+    if (split.length) notes.push(`part-invoice - ${split.length} line(s) move to a new child PO`);
+  }
+  return finish({ reasons, notes, pos, inv, plan: { priceChanges, split } });
+}
+
+function finish({ reasons, notes, pos, inv, plan }) {
+  const query = reasons.some(r => r.startsWith('PRICE'));
   return {
-    verdict: reasons.some(r => r.startsWith('PART')) ? 'person' : reasons.length ? 'query' : 'receive',
+    verdict: query ? 'query' : reasons.length ? 'person' : 'receive',
     poIds: pos.map(o => o.id),
     reasons, notes,
-    wouldSet: reasons.length ? { status: 'Query', supplierRefSuffix: reasons.some(r => r.startsWith('PRICE')) ? 'PRICE' : null }
-      : { invoiceReference: inv.invoice_number, taxDate: invoiceDate, dueDate: inv.due_date || null, attachPdf: true, receiveInvoice: true },
+    plan: query ? { status: 'Query', supplierRefSuffix: 'PRICE' }
+      : { ...plan, invoiceReference: inv.invoice_number, taxDate: inv.invoice_date || null, dueDate: inv.due_date || null, attachPdf: true, receiveInvoice: true },
   };
+}
+
+// Pair invoice lines (supplier's own codes) with PO rows (our codes) by description,
+// colour, size and quantity. Returns, per invoice line, the PO row index or null.
+export async function alignLines(invLines, poRows, { client = new Anthropic() } = {}) {
+  const schema = { type: 'object', additionalProperties: false, required: ['pairs'], properties: { pairs: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['invoice_line', 'po_row'], properties: { invoice_line: { type: 'integer' }, po_row: { type: ['integer', 'null'] } } } } } };
+  const text = `Pair each supplier invoice line with the purchase-order row for the same product (same style, colour and size; the codes are written differently). Each PO row can be used at most once. Use null when no row is the same product - never guess.
+
+INVOICE LINES:
+${invLines.map((l, i) => `${i}: ${l.sku} | ${l.description} | qty ${l.qty} | ${l.unit_net} each`).join('\n')}
+
+PO ROWS:
+${poRows.map((r, i) => `${i}: ${r.sku} | ${r.name} | qty ${r.qty} | ${round2(r.unit)} each`).join('\n')}`;
+  const res = await client.beta.messages.create({
+    model: 'claude-opus-5-5', max_tokens: 16000,
+    betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default',
+    output_config: { effort: 'medium', format: { type: 'json_schema', schema } },
+    messages: [{ role: 'user', content: text }],
+  });
+  if (res.stop_reason === 'refusal' || res.stop_reason === 'max_tokens') return invLines.map(() => null);
+  const pairs = JSON.parse(res.content.filter(b => b.type === 'text').map(b => b.text).join('')).pairs || [];
+  const out = invLines.map(() => null);
+  for (const p of pairs) if (p.invoice_line >= 0 && p.invoice_line < out.length && (p.po_row == null || (p.po_row >= 0 && p.po_row < poRows.length))) out[p.invoice_line] = p.po_row;
+  return out;
 }
 
 export function reportText(results) {
@@ -227,7 +284,12 @@ export function reportText(results) {
     out.push(`  PO: ${(r.check.poIds || i.our_po_numbers || []).join(', ') || 'none'}   ->   ${r.check.verdict === 'receive' ? 'WOULD RECEIVE' : r.check.verdict === 'query' ? 'WOULD SET TO QUERY' : 'NEEDS A PERSON'}`);
     for (const s of r.check.reasons || []) out.push(`  ! ${s}`);
     for (const s of r.check.notes || []) out.push(`  - ${s}`);
-    if (r.check.verdict === 'receive') out.push(`  would set: tax date ${i.invoice_date}, payment due ${i.due_date || '(supplier terms)'}, supplier invoice ${i.invoice_number}, attach PDF, receive invoice`);
+    const p = r.check.plan || {};
+    if (r.check.verdict === 'receive') {
+      for (const c of p.priceChanges || []) out.push(`  would correct PO ${c.po} ${c.sku}: ${gbp(c.from)} -> ${gbp(c.to)} each (x${c.qty})`);
+      if ((p.split || []).length) out.push(`  would move to a new child PO: ${p.split.map(s => `${s.sku} x${s.qty} (${gbp(s.unit * s.qty)})`).join(', ')}`);
+      out.push(`  would set: tax date ${i.invoice_date}, payment due ${i.due_date || '(supplier terms)'}, supplier invoice ${i.invoice_number}, attach PDF, receive invoice`);
+    }
     out.push('');
   }
   return out.join('\n');
