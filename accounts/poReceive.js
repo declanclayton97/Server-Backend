@@ -158,10 +158,14 @@ export async function applyPlan({ api, client = TEST_CLIENT, poId, verdict, plan
     const token = csrfOf(form);
     if (token) pairs.push(['__fc_csrf_token', token]);
     pairs.push(['Submit', 'Receive Invoice']);
-    await web.post(recvUrl, pairs);
+    const posted = await web.post(recvUrl, pairs);
     po = await getPo(poId);
     const ref = ((po.invoices || [])[0] || {}).invoiceReference;
-    if (ref !== invoice.invoice_number) throw new Error(`Receive invoice didn't take (invoice ref now "${ref || ''}")`);
+    if (ref !== invoice.invoice_number) {
+      const text = String(posted.html || '').replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+      const msg = (text.match(/(error|warning|cannot|can't|must|invalid|please)[^.]{0,200}/i) || [])[0] || text.slice(0, 300);
+      throw new Error(`Receive invoice didn't take (invoice ref now "${ref || ''}"; BP answered ${posted.status}: ${msg.trim()}; sent ${pairs.map(p => p[0]).join(',')})`);
+    }
     done(`invoice ${invoice.invoice_number} received on PO ${poId} (status ${po.orderStatus && po.orderStatus.name})`);
     return { ok: true, steps, childId };
   } catch (e) {
