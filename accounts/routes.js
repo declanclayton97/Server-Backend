@@ -12,6 +12,7 @@ import { emailOrderDocument, fetchAuthed, BP_HOST } from '../bpWebSession.js';
 import { runAndStore, startReconcilerSchedule, getRun, liveBp } from './reconcilerService.js';
 import { extractInvoices, checkAgainstPo, reportText, alignLines } from './supplierInvoice.js';
 import { ukDate, addDays } from './reconciler.js';
+import { applyPlan } from './poReceive.js';
 
 const TEST_ACCOUNT = 'tuffbsitc';
 // TEST PHASE recipient = the watcher's own mailbox, sent by the Apps Script as
@@ -40,7 +41,7 @@ function testBp() {
     const cols = r.metaData.columns.map(c => c.name);
     return r.results.map(row => Object.fromEntries(cols.map((c, i) => [c, row[i]])));
   }
-  return { account, get: p => call('GET', p), post: (p, b) => call('POST', p, b), search };
+  return { account, get: p => call('GET', p), post: (p, b) => call('POST', p, b), patch: (p, b) => call('PATCH', p, b), del: p => call('DELETE', p), search };
 }
 
 function authorised(req) {
@@ -128,6 +129,30 @@ export function registerAccountsRoutes(app, { getPool } = {}) {
       console.error(`[accounts] ${email.type} ${email.gmailId || ''} failed: ${e.message}`);
       res.json({ status: 'error', reason: e.message });
     }
+  });
+
+  // TEST ACCOUNT: check an invoice against a tuffbsitc PO and carry the plan out there.
+  // body: { invoice (extracted shape) | pdf: { name, base64 } , apply: true|false }
+  // Without apply it only returns the check. Never touches live.
+  app.post('/api/accounts/supplier-invoice/test-apply', async (req, res) => {
+    if (!authorised(req)) return res.status(403).json({ error: 'forbidden' });
+    try {
+      const bp = testBp();
+      const body = req.body || {};
+      const invoices = body.invoice ? [body.invoice] : body.pdf ? await extractInvoices(body.pdf.base64) : [];
+      if (!invoices.length) return res.status(400).json({ error: 'invoice or pdf required' });
+      const out = [];
+      for (const invoice of invoices) {
+        const check = await checkAgainstPo(p => bp.get(p), invoice, { align: (l, r) => alignLines(l, r) });
+        const result = { invoice, check };
+        if (body.apply && ['receive', 'query'].includes(check.verdict) && (check.poIds || []).length === 1) {
+          result.applied = await applyPlan({ api: bp, poId: check.poIds[0], verdict: check.verdict, plan: check.plan, invoice, pdf: body.pdf || null });
+        }
+        out.push(result);
+      }
+      console.log(`[accounts] test-apply: ${out.map(r => `${r.invoice.invoice_number} ${r.check.verdict}${r.applied ? (r.applied.ok ? ' applied' : ' STOPPED') : ''}`).join('; ')}`);
+      res.json({ report: reportText(out), results: out });
+    } catch (e) { res.status(500).json({ error: e.message }); }
   });
 
   // READ-ONLY: a slice of a Brightpearl web page on the TEST account (GET), for working out
