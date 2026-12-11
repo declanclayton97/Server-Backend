@@ -51,7 +51,10 @@ function authorised(req) {
 
 export function registerAccountsRoutes(app, { getPool } = {}) {
   // ---- Payment Reconciler (READ-ONLY port of the CCTV PC script) ----
-  if (getPool) startReconcilerSchedule(getPool);
+  // Nightly run PAUSED (Dec, 11 Dec 2026): proven against the CCTV PC's 9 Dec report, parked
+  // until the accounts jobs go live. On-demand POST /api/accounts/reconciler/run still works.
+  // To resume: if (getPool) startReconcilerSchedule(getPool);
+  void startReconcilerSchedule;
 
   // Latest (or ?date=) run with its files, for the Gmail watcher to mail to itself.
   app.get('/api/accounts/reconciler/run', async (req, res) => {
