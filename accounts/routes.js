@@ -8,7 +8,7 @@
 // GET  /api/accounts/probe-template?secret=...&orderId=&tpl=   dry-run of BP's Email/Print form
 import { runBill } from './bill.js';
 import { runInvoiceRequest } from './invoiceRequest.js';
-import { emailOrderDocument, fetchAuthed, BP_HOST } from '../bpWebSession.js';
+import { emailOrderDocument, fetchAuthed, invalidateSession, BP_HOST } from '../bpWebSession.js';
 import { runAndStore, startReconcilerSchedule, getRun, liveBp } from './reconcilerService.js';
 import { extractInvoices, checkAgainstPo, reportText, alignLines } from './supplierInvoice.js';
 import { ukDate, addDays } from './reconciler.js';
@@ -193,6 +193,7 @@ export function registerAccountsRoutes(app, { getPool } = {}) {
     if (!authorised(req)) return res.status(403).json({ error: 'forbidden' });
     try {
       const path = String(req.query.path || '/');
+      if (req.query.fresh) invalidateSession(TEST_ACCOUNT, LOGIN_AS(req));   // ?fresh=1: log in again (picks up permission changes)
       if (!path.startsWith('/')) return res.status(400).json({ error: 'path must start with /' });
       const r = await fetchAuthed(`${BP_HOST}${path}`, { client: TEST_ACCOUNT, account: LOGIN_AS(req), method: 'GET' });
       const html = r.html || '';
