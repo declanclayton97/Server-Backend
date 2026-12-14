@@ -18,8 +18,8 @@ const ORDER_URL = id => `${BP_HOST}/patt-op.php?scode=invoice&oID=${encodeURICom
 const money = v => Math.round(Number(v || 0) * 100) / 100;
 const ukDate = iso => { const [y, m, d] = String(iso).slice(0, 10).split('-'); return `${d}/${m}/${y}`; };
 const isoDay = v => String(v || '').slice(0, 10);
-// Log in to the test account as the BP_WEB_EMAIL user (Dec 14 Dec) - DEC_USER lacks Accounting rights.
-const LOGIN = 'web';
+// Test-account login. 'web' (BP_WEB_EMAIL) is not a user on tuffbsitc (14 Dec: bounced to Login), so null = DEC_USER.
+const LOGIN = null;
 
 // The web transport for the test account (same shape as bpScreen.webTransport).
 function transport(client) {
