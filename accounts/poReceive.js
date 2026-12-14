@@ -18,15 +18,17 @@ const ORDER_URL = id => `${BP_HOST}/patt-op.php?scode=invoice&oID=${encodeURICom
 const money = v => Math.round(Number(v || 0) * 100) / 100;
 const ukDate = iso => { const [y, m, d] = String(iso).slice(0, 10).split('-'); return `${d}/${m}/${y}`; };
 const isoDay = v => String(v || '').slice(0, 10);
+// Log in to the test account as the BP_WEB_EMAIL user (Dec 14 Dec) - DEC_USER lacks Accounting rights.
+const LOGIN = 'web';
 
 // The web transport for the test account (same shape as bpScreen.webTransport).
 function transport(client) {
   return {
     host: BP_HOST, client,
-    async get(url) { return (await fetchAuthed(url, { client })).html || ''; },
+    async get(url) { return (await fetchAuthed(url, { client, account: LOGIN })).html || ''; },
     // urlencoded: post as a plain HTML form (no enctype) does - the receive pop-up's form.
     async post(url, pairs, { urlencoded = false } = {}) {
-      const { jar } = await getSession(client);
+      const { jar } = await getSession(client, LOGIN);
       let body;
       const headers = { Cookie: await getCookieHeader(jar, url), Origin: BP_HOST, Referer: url, 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' };
       if (urlencoded) { body = new URLSearchParams(pairs).toString(); headers['Content-Type'] = 'application/x-www-form-urlencoded'; }
@@ -211,7 +213,7 @@ async function saveScreen(web, api, poId, page, changes, extraFields) {
 async function attachPdf(web, poId, pdf) {
   const page = await web.get(ORDER_URL(poId));
   const token = csrfOf(page);
-  const { jar } = await getSession(web.client);
+  const { jar } = await getSession(web.client, LOGIN);
   const form = new FormData();
   form.append('MAX_FILE_SIZE', '20971520');
   form.append('userfile', new Blob([Buffer.from(pdf.base64, 'base64')], { type: 'application/pdf' }), pdf.name || 'invoice.pdf');

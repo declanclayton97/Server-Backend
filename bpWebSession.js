@@ -33,7 +33,7 @@ const BROWSER_HEADERS = {
 const sessions = new Map(); // client (clients_id), or client#account -> { jar: CookieJar, loggedInAt: number }
 // Named logins besides the default one. 'order' = the Order Processor user (BP_ORDER_USER/BP_ORDER_PASS) that the
 // order-screen automation (bpScreen.js) saves as, so its changes show under its own name and never share a session.
-const ACCOUNTS = { order: ['BP_ORDER_USER', 'BP_ORDER_PASS'] };
+const ACCOUNTS = { order: ['BP_ORDER_USER', 'BP_ORDER_PASS'], web: ['BP_WEB_EMAIL', 'BP_WEB_PASSWORD'] };
 const sessionKey = (client, account) => (account ? `${client}#${account}` : client);
 
 function extractSetCookies(res) {
