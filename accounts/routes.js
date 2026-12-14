@@ -44,6 +44,8 @@ function testBp() {
   return { account, get: p => call('GET', p), post: (p, b) => call('POST', p, b), patch: (p, b) => call('PATCH', p, b), del: p => call('DELETE', p), search };
 }
 
+// Probes: ?as=web logs in as the BP_WEB_EMAIL user (what poReceive uses); default = the test login.
+const LOGIN_AS = req => (req.query.as === 'web' ? 'web' : null);
 function authorised(req) {
   const secret = process.env.ACCOUNTS_INBOUND_SECRET;
   return !!secret && (req.query.secret || '') === secret;
@@ -167,12 +169,12 @@ export function registerAccountsRoutes(app, { getPool } = {}) {
       if (!String(path || '').startsWith('/')) return res.status(400).json({ error: 'path must start with /' });
       const all = pairs.map(p => [String(p[0]), String(p[1])]);
       if (tokenFrom) {
-        const page = (await fetchAuthed(`${BP_HOST}${tokenFrom}`, { client: TEST_ACCOUNT })).html || '';
+        const page = (await fetchAuthed(`${BP_HOST}${tokenFrom}`, { client: TEST_ACCOUNT, account: LOGIN_AS(req) })).html || '';
         const t = (page.match(/name=["']__fc_csrf_token["'][^>]*content=["']([^"']+)["']/i) || page.match(/content=["']([^"']+)["'][^>]*name=["']__fc_csrf_token["']/i) || [])[1];
         if (t) all.push(['__fc_csrf_token', t]);
       }
       const { getSession, getCookieHeader } = await import('../bpWebSession.js');
-      const { jar } = await getSession(TEST_ACCOUNT);
+      const { jar } = await getSession(TEST_ACCOUNT, LOGIN_AS(req));
       const url = `${BP_HOST}${path}`;
       const headers = { Cookie: await getCookieHeader(jar, url), Origin: BP_HOST, Referer: url, 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36' };
       let body;
@@ -192,7 +194,7 @@ export function registerAccountsRoutes(app, { getPool } = {}) {
     try {
       const path = String(req.query.path || '/');
       if (!path.startsWith('/')) return res.status(400).json({ error: 'path must start with /' });
-      const r = await fetchAuthed(`${BP_HOST}${path}`, { client: TEST_ACCOUNT, method: 'GET' });
+      const r = await fetchAuthed(`${BP_HOST}${path}`, { client: TEST_ACCOUNT, account: LOGIN_AS(req), method: 'GET' });
       const html = r.html || '';
       const at = req.query.from ? html.search(new RegExp(String(req.query.from), 'i')) : 0;
       const len = Math.min(Number(req.query.len) || 4000, 20000);
