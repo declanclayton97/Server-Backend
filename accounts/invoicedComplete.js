@@ -9,6 +9,8 @@
 // Flagged but not tallying -> listed for a person, never moved. Not flagged -> left alone
 // (the preset doesn't show them; exchanges at paid 0 are the EXCHANGES job).
 
+import { paced } from './pace.js';
+
 export const STATUS = { INVOICED_COMPLETED: 4, ACCOUNTS_COMPLETE: 47 };
 
 const pennies = v => Math.round(Number(v || 0) * 100);
@@ -47,7 +49,8 @@ export function sweepReport({ move, person, applied = false, errors = [] }) {
 }
 
 // bp: { search, get, put } bound to ONE account (the caller decides which).
-export async function runSweep(bp, { apply = false } = {}) {
+export async function runSweep(client, { apply = false } = {}) {
+  const bp = paced(client);   // ~40 calls/min max - never crowd the shared BP budget
   const rows = await bp.search(`/order-service/order-search?orderTypeId=1&orderStatusId=${STATUS.INVOICED_COMPLETED}&pageSize=500`);
   const ids = rows.map(r => Number(r.orderId)).sort((a, b) => a - b);   // BP rejects unordered id-sets
   const orders = [];
