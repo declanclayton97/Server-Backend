@@ -197,7 +197,7 @@ export function registerAccountsRoutes(app, { getPool } = {}) {
       if (!path.startsWith('/')) return res.status(400).json({ error: 'path must start with /' });
       const r = await fetchAuthed(`${BP_HOST}${path}`, { client: TEST_ACCOUNT, account: LOGIN_AS(req), method: 'GET' });
       const html = r.html || '';
-      const at = req.query.offset ? Number(req.query.offset) : req.query.from ? html.search(new RegExp(String(req.query.from), 'i')) : 0;   // ?offset=N reads from a position
+      const at = req.query.offset ? Number(req.query.offset) : req.query.from ? html.toLowerCase().indexOf(String(req.query.from).toLowerCase()) : 0;   // plain text only - a regex here froze the server 16 Dec   // ?offset=N reads from a position
       const len = Math.min(Number(req.query.len) || 4000, 20000);
       res.json({ status: r.status, length: html.length, at, slice: at < 0 ? null : html.slice(at, at + len) });
     } catch (e) { res.status(500).json({ error: e.message }); }
