@@ -45,7 +45,7 @@ function testBp() {
 }
 
 // Probes: ?as=web logs in as the BP_WEB_EMAIL user (what poReceive uses); default = the test login.
-const LOGIN_AS = req => (req.query.as === 'web' ? 'web' : null);
+const LOGIN_AS = req => (['web', 'order'].includes(req.query.as) ? req.query.as : null);
 function authorised(req) {
   const secret = process.env.ACCOUNTS_INBOUND_SECRET;
   return !!secret && (req.query.secret || '') === secret;
