@@ -28,12 +28,12 @@ test('mismatches go to the check list', () => {
   assert.match(checkExchange(so(1, '10', ref), sc(2, '10', { parentOrderId: 99 }), P([])).reason, /different original order/);
   assert.match(checkExchange(so(1, '10', ref), sc(2, '10', { invoices: [] }), P([])).reason, /not invoiced/);
   assert.match(checkExchange(so(1, '10', ref), undefined, P([])).reason, /not found/);
-  assert.match(checkExchange(so(1, '10', 'DAMAGE CLAIM CREDITED VIA SC#2'), sc(2, '10'), P([])).reason, /damage claim/);
+  assert.equal(checkExchange(so(1, '10', 'DAMAGE CLAIM CREDITED VIA SC#2'), sc(2, '10'), P([])).action, 'skip');   // not this job
 });
 
 test('gone out in error: shipped while awaiting return, or shipped exchange naming no credit', () => {
   const out = goneOutInError(
-    [{ orderId: 1, orderShippingStatusId: 4 }, { orderId: 2, orderShippingStatusId: 2 }],
+    [{ orderId: 1, orderShippingStatusId: 4 }, { orderId: 2, orderShippingStatusId: 2 }, { orderId: 5, orderShippingStatusId: 4, customerRef: 'DAMAGE CLAIM' }],
     [{ orderId: 3, orderShippingStatusId: 4, customerRef: 'EXCHANGE ORDER TO BE CREDITED' }, { orderId: 4, orderShippingStatusId: 4, customerRef: 'EXCHANGE ORDER COVERED BY SC#9' }]);
   assert.deepEqual(out.map(o => o.orderId), [1, 3]);
 });

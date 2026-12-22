@@ -26,6 +26,8 @@ const contactOf = o => o?.parties?.billing?.contactId ?? o?.parties?.customer?.c
 
 const VIA_SC = /(?:CREDITED VIA|COVERED BY) SC#?\s*(\d+)/i;   // both wordings are used
 const EXCHANGE_WORDS = /EXCHANGE|DO NOT SHIP/i;
+// Damage claims are NOT this job (Dec 22 Dec: sales staff handle them, differently per supplier).
+export const isDamageClaim = ref => /DAMAGE CLAIM/i.test(String(ref || ''));
 
 // The SC id from the ref, else from the 0.00 note row staff add.
 export function creditIdOf(o) {
@@ -54,7 +56,7 @@ export function openOnCredit(c, pays = []) {
 export function checkExchange(so, sc, pays) {
   const row = { orderId: so.id, invoice: so.invoices?.[0]?.invoiceReference || '', creditId: creditIdOf(so), total: money(pennies(so.totalValue?.total)) };
   const ref = String(so.reference || '');
-  if (/DAMAGE CLAIM/i.test(ref)) return { ...row, action: 'check', reason: 'damage claim - not part of this job until Dec says' };
+  if (isDamageClaim(ref)) return { ...row, action: 'skip', reason: 'damage claim - sales staff handle these' };
   if (!row.creditId) return { ...row, action: 'check', reason: 'no SC# on the order' };
   if (!sc) return { ...row, action: 'check', reason: `SC ${row.creditId} not found` };
   if (sc.orderTypeCode !== 'SC') return { ...row, action: 'check', reason: `${row.creditId} is not a sales credit` };
@@ -71,10 +73,10 @@ export function checkExchange(so, sc, pays) {
 // Orders that look like exchanges but shipped wrongly.
 export function goneOutInError(awaitReturnRows, invoicedRows) {
   const out = [];
-  for (const r of awaitReturnRows) if (SHIPPED.has(Number(r.orderShippingStatusId))) out.push({ orderId: r.orderId, reason: 'shipped while EXCH. ORDERS - AWAIT RETURN', ref: r.customerRef || '' });
+  for (const r of awaitReturnRows) if (!isDamageClaim(r.customerRef) && SHIPPED.has(Number(r.orderShippingStatusId))) out.push({ orderId: r.orderId, reason: 'shipped while EXCH. ORDERS - AWAIT RETURN', ref: r.customerRef || '' });
   for (const r of invoicedRows) {
     const ref = r.customerRef || '';
-    if (EXCHANGE_WORDS.test(ref) && !VIA_SC.test(ref) && SHIPPED.has(Number(r.orderShippingStatusId))) out.push({ orderId: r.orderId, reason: 'shipped exchange with no credit named', ref });
+    if (!isDamageClaim(ref) && EXCHANGE_WORDS.test(ref) && !VIA_SC.test(ref) && SHIPPED.has(Number(r.orderShippingStatusId))) out.push({ orderId: r.orderId, reason: 'shipped exchange with no credit named', ref });
   }
   return out;
 }
@@ -97,7 +99,7 @@ export async function runExchanges(client, { apply = false, allocate = null } = 
   const bp = paced(client);
   const inv = await bp.search(`/order-service/order-search?orderTypeId=1&orderStatusId=${STATUS.INVOICED_COMPLETED}&pageSize=500`);
   const awaiting = await bp.search(`/order-service/order-search?orderTypeId=1&orderStatusId=${STATUS.AWAIT_RETURN}&pageSize=500`);
-  const cands = inv.filter(r => /CREDITED VIA|COVERED BY/i.test(r.customerRef || ''));
+  const cands = inv.filter(r => /CREDITED VIA|COVERED BY/i.test(r.customerRef || '') && !isDamageClaim(r.customerRef));
   const scIds = cands.map(r => (String(r.customerRef).match(VIA_SC) || [])[1]).filter(Boolean).map(Number);
   const ids = [...new Set([...cands.map(r => Number(r.orderId)), ...scIds])].sort((a, b) => a - b);
   const byId = new Map();
