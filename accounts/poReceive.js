@@ -22,7 +22,7 @@ const isoDay = v => String(v || '').slice(0, 10);
 const LOGIN = 'order';
 
 // The web transport for the test account (same shape as bpScreen.webTransport).
-function transport(client) {
+export function transport(client) {
   return {
     host: BP_HOST, client,
     async get(url) { return (await fetchAuthed(url, { client, account: LOGIN })).html || ''; },
@@ -40,7 +40,7 @@ function transport(client) {
   };
 }
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
-const csrfOf = html => (html.match(/name=["']__fc_csrf_token["'][^>]*content=["']([^"']+)["']/i) || html.match(/content=["']([^"']+)["'][^>]*name=["']__fc_csrf_token["']/i) || [])[1] || '';
+export const csrfOf = html => (html.match(/name=["']__fc_csrf_token["'][^>]*content=["']([^"']+)["']/i) || html.match(/content=["']([^"']+)["'][^>]*name=["']__fc_csrf_token["']/i) || [])[1] || '';
 
 /**
  * api: { get(path), post(path, body), patch(path, ops), del(path) } on the SAME BP account as `client`.
